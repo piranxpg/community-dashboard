@@ -24,19 +24,14 @@ def crawl_google_news():
     except: return []
 
 def crawl_ruliweb():
-    # [수정 포인트] 함수 안쪽으로 4칸씩 정확히 들여쓰기를 했습니다.
     KEYWORDS = [
-        # 핵심 지표
         'ㅇㅎ', 'ㅎㅂ', '후방', '약후', 'nsfw', '수위', '🔞', 
-        # 피지컬/의상
         '피지컬', '몸매', '골반', '뒤태', '수영복', '비키니', '레깅스', '스타킹', '청순',
-        # 인물/직업
         '모델', '화보', '처자', '아이돌', '치어리더', '레이싱', '그라비아', '직캠', 'bj',
-        # 감탄사/기타
         'ㅗㅜㅑ', '눈정화', '눈호강', '지림', '움짤', '레전드'
     ]
     
-    log("⏰ 루리웹 베스트/일반 하이브리드 수집 가동...")
+    log("⏰ 루리웹 하이브리드(페이지 확장) 수집 가동...")
     
     kst = timezone(timedelta(hours=9))
     now = datetime.now(kst)
@@ -46,17 +41,21 @@ def crawl_ruliweb():
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     filtered_items = []
 
-    targets = [
+    # [수정] 베스트 1페이지 + 일반 목록 1~3페이지를 탐색합니다.
+    target_pages = [
         "https://bbs.ruliweb.com/community/board/300143/list?view=best",
-        "https://bbs.ruliweb.com/community/board/300143/list"
+        "https://bbs.ruliweb.com/community/board/300143/list?page=1",
+        "https://bbs.ruliweb.com/community/board/300143/list?page=2",
+        "https://bbs.ruliweb.com/community/board/300143/list?page=3"
     ]
     
-    for url in targets:
+    for url in target_pages:
         try:
             res = session.get(url, headers=headers, timeout=15)
             soup = BeautifulSoup(res.text, 'html.parser')
             links = soup.find_all('a', href=True)
             
+            page_found = 0
             for a in links:
                 href = a['href']
                 if '/read/' in href and not 'comment' in href:
@@ -64,6 +63,8 @@ def crawl_ruliweb():
                     clean_title = title.replace(" ", "").lower()
                     if any(word in clean_title for word in KEYWORDS):
                         full_url = href if href.startswith('http') else "https://bbs.ruliweb.com" + href
+                        
+                        # 중복 제거
                         if any(item['url'] == full_url for item in filtered_items): continue
                         
                         thumb = ""
@@ -80,7 +81,8 @@ def crawl_ruliweb():
                             "thumb": thumb,
                             "date": now.strftime("%m-%d %H:%M")
                         })
-            log(f"🔎 {url.split('view=')[-1] if 'view=' in url else 'general'} 분석 완료")
+                        page_found += 1
+            log(f"🔎 {url.split('page=')[-1] if 'page=' in url else 'best'} 분석 완료 ({page_found}건 발견)")
         except Exception as e:
             log(f"❌ 접속 에러: {e}")
 
