@@ -1,0 +1,11 @@
+name = "community-dashboard"
+compatibility_date = "2024-04-17"
+
+# 클라우드플레어에게 웹페이지 파일이 '최상위 폴더(.)'에 있다고 명확히 알려줍니다.
+[assets]
+directory = "."
+
+# 강제로 KV 창고를 연결합니다.
+[[kv_namespaces]]
+binding = "COMMUNITY_KV"
+id = "85afe835a37746c6b8d8ad2ecd72e1f8"
