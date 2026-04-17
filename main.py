@@ -38,39 +38,42 @@ def crawl_google_news():
     except: return []
 
 def crawl_ruliweb():
-    log("🔗 루리웹(베스트) 유연한 수집 모드 가동...")
-    url = "https://m.ruliweb.com/best/all/now"
+    log("🔗 루리웹(PC버전) 고강도 수집 모드 가동...")
+    # 모바일 대신 PC용 실시간 베스트 주소를 사용합니다.
+    url = "https://bbs.ruliweb.com/best/all/now"
     headers = {
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15",
-        "Referer": "https://m.ruliweb.com/"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"
     }
     try:
         res = requests.get(url, headers=headers, timeout=15)
+        # 만약 차단당했다면 상태 코드가 200이 아닐 겁니다.
+        if res.status_code != 200:
+            log(f"⚠️ 루리웹 접속 거부 (상태코드: {res.status_code})")
+            return []
+
         soup = BeautifulSoup(res.text, 'html.parser')
         items = []
         
-        # 1. 일단 모든 제목 링크(a.subject)를 다 찾습니다. (가장 안정적)
-        links = soup.select('a.subject')
+        # PC버전 베스트 목록의 테이블 행(tr)을 찾습니다.
+        rows = soup.select('tr.table_body')
         
-        # 만약 위 선택자가 안 먹히면 더 넓게 찾습니다.
-        if not links:
-            links = [a for a in soup.find_all('a', href=True) if '/best/board/' in a['href']]
-
-        for a in links[:12]:
-            title = a.text.strip()
-            link = a['href']
-            if not link.startswith('http'): link = "https://m.ruliweb.com" + link
+        for row in rows[:15]:
+            # 제목과 링크가 들어있는 태그 추출
+            subject_el = row.select_one('a.subject')
+            if not subject_el: continue
             
-            # 2. 썸네일 찾기 (링크 근처의 img 태그를 탐색)
+            title = subject_el.text.strip()
+            link = subject_el['href']
+            
+            # 썸네일 추출 (이미지가 있는 경우)
             thumb = ""
-            parent = a.find_parent() # 현재 링크의 부모 요소를 찾음
-            if parent:
-                img = parent.find('img') # 부모 요소 안에서 이미지 태그를 찾음
-                if img and img.has_attr('src'):
-                    thumb = img['src']
-                    if thumb.startswith('//'): thumb = 'https:' + thumb
+            img_el = row.select_one('img.thumb')
+            if img_el and img_el.has_attr('src'):
+                thumb = img_el['src']
+                if thumb.startswith('//'): thumb = 'https:' + thumb
             
-            if title and len(title) > 5:
+            if title:
                 items.append({
                     "site": "루리웹",
                     "title": title,
@@ -79,10 +82,23 @@ def crawl_ruliweb():
                     "date": str(datetime.now())
                 })
         
-        log(f"✅ 루리웹 {len(items)}개 수집 성공 (썸네일 탐색 완료)")
+        # 만약 위 방식이 실패했다면 최후의 수단: 모든 <a> 태그 중 베스트 게시글 패턴 찾기
+        if not items:
+            log("🔎 기본 선택자 실패, 정규 패턴 탐색 중...")
+            for a in soup.find_all('a', href=True):
+                if '/best/board/' in a['href'] and len(a.text.strip()) > 10:
+                    items.append({
+                        "site": "루리웹",
+                        "title": a.text.strip(),
+                        "url": a['href'],
+                        "thumb": "",
+                        "date": str(datetime.now())
+                    })
+
+        log(f"✅ 루리웹 {len(items)}개 최종 수집 성공")
         return items
     except Exception as e:
-        log(f"❌ 루리웹 에러: {e}")
+        log(f"❌ 루리웹 치명적 에러: {e}")
         return []
 
 def upload_to_kv(data):
