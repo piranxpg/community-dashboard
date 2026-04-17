@@ -18,88 +18,65 @@ CF_API_TOKEN = os.environ.get("CF_API_TOKEN")
 CF_ACCOUNT_ID = "30004ae152eccf899701379d0aab7ab6"
 CF_KV_ID = "85afe835a37746c6b8d8ad2ecd72e1f8"
 
-def crawl_google_news():
-    log("🔗 구글 뉴스 수집 중...")
-    url = "https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko"
-    try:
-        res = requests.get(url, timeout=10)
-        soup = BeautifulSoup(res.text, 'html.parser')
-        items = []
-        for item in soup.find_all('item')[:10]:
-            items.append({
-                "site": "뉴스",
-                "title": item.title.text,
-                "url": item.link.next_sibling.strip() if item.link else "#",
-                "thumb": "",
-                "date": str(datetime.now())
-            })
-        log(f"✅ 뉴스 {len(items)}개 성공")
-        return items
-    except: return []
-
 def crawl_ruliweb():
-    # 1. 키워드 확장 (이 단어들 중 하나만 걸려도 가져옵니다)
-    KEYWORDS = ['ㅇㅎ', '후방', 'ㅎㅂ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '눈정화', '모델']
-    log("⏰ 루리웹 유머 베스트 10페이지 저인망 수집 가동 (12시간 이내)")
+    # 키워드 대폭 보강 (팀장님, 단어 하나에 일희일비하지 않게 그물을 넓혔습니다)
+    KEYWORDS = ['ㅇㅎ', '후방', 'ㅎㅂ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '눈정화', '모델', '레이싱', '아이돌', '처자']
+    log("⏰ 루리웹 유머 '일반 목록' 저인망 수집 가동 (최근 12시간 이내)")
     
     from datetime import timezone
     kst = timezone(timedelta(hours=9))
     now = datetime.now(kst)
     limit_time = now - timedelta(hours=12)
     
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     filtered_items = []
 
-    # 베스트 게시판은 글이 많으므로 10페이지까지 확인합니다.
-    for page in range(1, 11):
-        url = f"https://bbs.ruliweb.com/community/board/300143/list?view=best&page={page}"
+    # 'view=best'를 제거한 일반 목록 주소입니다. (여기가 진짜 보물창고입니다)
+    for page in range(1, 16): 
+        url = f"https://bbs.ruliweb.com/community/board/300143/list?page={page}"
         try:
             res = requests.get(url, headers=headers, timeout=15)
             soup = BeautifulSoup(res.text, 'html.parser')
             rows = soup.select('tr.table_body')
             
             if not rows: break
-            log(f"📄 {page}페이지 분석 중 (글 {len(rows)}개)...")
+            log(f"📄 {page}페이지 분석 중...")
             
-            old_post_count = 0 # 12시간 지난 글이 연속으로 몇 개 나오는지 체크
-
             for row in rows:
-                # [강력 조치] 공지사항 무조건 패스
-                num_el = row.select_one('td.id')
-                if not num_el or not num_el.text.strip().isdigit(): 
-                    continue # 번호가 숫자가 아니면(공지 등) 무시
+                # 1. 공지사항 무조건 패스 (td.id가 숫자가 아닌 경우)
+                id_el = row.select_one('td.id')
+                if not id_el or not id_el.text.strip().isdigit(): continue
 
+                # 2. 시간 파싱
                 time_el = row.select_one('td.time')
                 if not time_el: continue
                 time_str = time_el.text.strip()
                 
                 try:
-                    # 시간/날짜 파싱
-                    if ':' in time_str: # 오늘 글 (15:30)
+                    if ':' in time_str: # 오늘 글
                         h, m = map(int, time_str.split(':'))
                         post_time = now.replace(hour=h, minute=m, second=0, microsecond=0)
                         if post_time > now: post_time -= timedelta(days=1)
-                    else: # 날짜 글 (2026.04.17)
+                    else: # 이전 날짜 글
                         post_time = datetime.strptime(time_str, "%Y.%m.%d").replace(tzinfo=kst)
                     
-                    # 12시간 필터링
+                    # 12시간 필터링 (일반 목록은 페이지가 금방 넘어가므로 break 대신 continue로 15페이지까지 훑습니다)
                     if post_time < limit_time:
-                        old_post_count += 1
-                        if old_post_count > 5: # 연속으로 5개 이상 옛날 글이면 진짜 끝난 것
-                            break
                         continue 
-                    
-                    old_post_count = 0 # 신선한 글을 만나면 카운트 리셋
 
-                    # 제목 키워드 필터링
+                    # 3. 제목 추출 및 키워드 매칭
                     subject_el = row.select_one('a.subject')
-                    title = subject_el.text.strip()
+                    if not subject_el: continue
+                    # 댓글 수 태그 등이 포함될 수 있으므로 get_text()로 제목만 깔끔하게 가져옵니다.
+                    title = subject_el.get_text(strip=True)
+                    
                     if any(word in title.lower() for word in KEYWORDS):
                         link = subject_el['href']
                         thumb = ""
                         img_el = row.select_one('img.thumb')
                         if img_el and img_el.has_attr('src'):
-                            thumb = "https:" + img_el['src'] if img_el['src'].startswith('//') else img_el['src']
+                            src = img_el['src']
+                            thumb = "https:" + src if src.startswith('//') else src
                             
                         filtered_items.append({
                             "site": "루리웹(NSFW)",
@@ -109,17 +86,17 @@ def crawl_ruliweb():
                             "date": post_time.strftime("%m-%d %H:%M")
                         })
                 except: continue
-            
-            if old_post_count > 5: # 12시간 경계선을 넘었으므로 다음 페이지 안 봐도 됨
-                log(f"🛑 12시간 경계선 도달. {page}페이지에서 수집을 마칩니다.")
-                break
                 
         except Exception as e:
             log(f"❌ {page}페이지 에러: {e}")
             break
 
-    log(f"✅ 최종 {len(filtered_items)}개의 보물 확보 완료!")
-    return filtered_items
+    # 중복 제거 (URL 기준) 및 최신순 정렬
+    unique_results = {item['url']: item for item in filtered_items}.values()
+    sorted_results = sorted(unique_results, key=lambda x: x['date'], reverse=True)
+    
+    log(f"✅ 최종 {len(sorted_results)}개의 보물 확보 완료!")
+    return sorted_results
     
 def upload_to_kv(data):
     log(f"📤 KV 업로드 중... (총 {len(data)}개)")
