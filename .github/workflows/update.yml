@@ -1,0 +1,26 @@
+name: Crawl and Update KV
+
+on:
+  schedule:
+    - cron: '*/20 * * * *' # 20분마다 자동으로 실행해라
+  workflow_dispatch: # 내가 버튼을 누르면 수동으로 당장 실행해라
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 저장소 코드 불러오기
+        uses: actions/checkout@v4
+        
+      - name: 파이썬 환경 세팅
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          
+      - name: 필요 패키지(requests) 설치
+        run: pip install requests
+        
+      - name: 크롤러 실행 및 KV 전송
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }} # 깃허브 금고에서 토큰 꺼내오기
+        run: python main.py
