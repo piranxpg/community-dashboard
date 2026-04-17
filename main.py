@@ -4,16 +4,16 @@ import requests
 import sys
 import warnings
 from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
-from datetime import datetime
+from datetime import datetime, timedelta
 
-# 1. XML 관련 경고 무시 설정 (로그 깔끔화)
+# 1. 환경 설정 및 경고 무시
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 sys.stdout.reconfigure(line_buffering=True)
 
 def log(msg):
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
 
-# 설정값
+# 설정값 (팀장님 ID 유지)
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN")
 CF_ACCOUNT_ID = "30004ae152eccf899701379d0aab7ab6"
 CF_KV_ID = "85afe835a37746c6b8d8ad2ecd72e1f8"
@@ -37,63 +37,73 @@ def crawl_google_news():
         return items
     except: return []
 
-def crawl_ruliweb_with_time():
-    KEYWORDS = ['후방', 'ㅎㅂ', 'ㅇㅎ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ']
-    log("⏰ 최근 12시간 이내의 '후방 주의' 게시글 수집을 시작합니다...")
+def crawl_ruliweb():
+    # 필터링 키워드 확장
+    KEYWORDS = ['후방', 'ㅎㅂ', 'ㅇㅎ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '눈정화', '모델']
+    log("⏰ 최근 12시간 이내의 '후방 주의' 게시글 탐색 시작 (최대 3페이지)")
     
     now = datetime.now()
     limit_time = now - timedelta(hours=12)
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     
-    all_filtered_items = []
-    page = 1
-    stop_scraping = False
-
-    while not stop_scraping and page <= 5:  # 최대 5페이지까지만 탐색 (과부하 방지)
+    filtered_items = []
+    
+    for page in range(1, 4): # 1~3페이지 탐색
         url = f"https://bbs.ruliweb.com/community/board/300143/list?page={page}"
-        res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-        soup = BeautifulSoup(res.text, 'html.parser')
-        
-        rows = soup.select('tr.table_body')
-        if not rows: break
-        
-        log(f"📄 {page}페이지 분석 중...")
-        
-        for row in rows:
-            # 1. 시간 데이터 파싱
-            time_el = row.select_one('td.time')
-            if not time_el: continue
+        try:
+            res = requests.get(url, headers=headers, timeout=15)
+            soup = BeautifulSoup(res.text, 'html.parser')
+            rows = soup.select('tr.table_body')
             
-            time_str = time_el.text.strip() # 예: "15:30" 또는 "2026.04.16"
+            if not rows: break
+            log(f"📄 {page}페이지 분석 중...")
             
-            try:
-                if ':' in time_str: # 오늘 올라온 글
-                    hour, minute = map(int, time_str.split(':'))
-                    post_time = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-                else: # 날짜로 표시된 이전 글
-                    post_time = datetime.strptime(time_str, "%Y.%m.%d")
+            page_stop = False
+            for row in rows:
+                # 시간 파싱
+                time_el = row.select_one('td.time')
+                if not time_el: continue
+                time_str = time_el.text.strip()
                 
-                # 2. 12시간 지났는지 체크
-                if post_time < limit_time:
-                    stop_scraping = True # 12시간 이전 글을 만나는 순간 루프 종료 준비
-                    continue 
-
-                # 3. 키워드 필터링 진행
-                subject_el = row.select_one('a.subject')
-                title = subject_el.text.strip()
-                if any(word in title.lower() for word in KEYWORDS):
-                    all_filtered_items.append({
-                        "site": "루리웹(12h)",
-                        "title": title,
-                        "url": subject_el['href'],
-                        "thumb": "", # 썸네일 로직 추가 가능
-                        "date": post_time.strftime("%Y-%m-%d %H:%M")
-                    })
-            except: continue
+                try:
+                    if ':' in time_str: # 오늘 글
+                        h, m = map(int, time_str.split(':'))
+                        post_time = now.replace(hour=h, minute=m, second=0, microsecond=0)
+                    else: # 이전 글 (날짜)
+                        post_time = datetime.strptime(time_str, "%Y.%m.%d")
+                    
+                    # 12시간 지났는지 확인
+                    if post_time < limit_time:
+                        page_stop = True
+                        continue
+                        
+                    # 제목 키워드 필터링
+                    subject_el = row.select_one('a.subject')
+                    title = subject_el.text.strip()
+                    if any(word in title.lower() for word in KEYWORDS):
+                        thumb = ""
+                        img_el = row.select_one('img.thumb')
+                        if img_el and img_el.has_attr('src'):
+                            thumb = "https:" + img_el['src'] if img_el['src'].startswith('//') else img_el['src']
+                            
+                        filtered_items.append({
+                            "site": "루리웹(12h)",
+                            "title": title,
+                            "url": subject_el['href'],
+                            "thumb": thumb,
+                            "date": post_time.strftime("%Y-%m-%d %H:%M")
+                        })
+                except: continue
             
-        page += 1
-        
-    log(f"✅ 총 {len(all_filtered_items)}개의 최근 게시글을 확보했습니다.")
-    return all_filtered_items
+            if page_stop: 
+                log(f"🛑 12시간 이전 게시물 발견, {page}페이지에서 탐색 종료.")
+                break
+        except Exception as e:
+            log(f"❌ {page}페이지 수집 에러: {e}")
+            break
+
+    log(f"✅ 최종 {len(filtered_items)}개의 보물 확보 완료!")
+    return filtered_items
 
 def upload_to_kv(data):
     log(f"📤 KV 업로드 중... (총 {len(data)}개)")
@@ -107,8 +117,11 @@ def upload_to_kv(data):
 
 if __name__ == "__main__":
     results = []
+    # 이제 이름이 정확히 crawl_ruliweb 입니다!
     results.extend(crawl_google_news())
     results.extend(crawl_ruliweb())
     
     if results:
         upload_to_kv(results)
+    else:
+        log("🚨 수집된 데이터가 없습니다.")
