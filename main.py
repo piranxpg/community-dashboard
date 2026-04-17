@@ -24,62 +24,75 @@ def crawl_google_news():
     except: return []
 
 def crawl_ruliweb():
-    KEYWORDS = ['ㅇㅎ', '후방', 'ㅎㅂ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '처자']
-    log("⏰ 루리웹 유머게시판 고강도 진단 및 수집 시작...")
+    # [업데이트] 마스터 키워드 리스트 (중복 제거 및 최적화)
+KEYWORDS = [
+    # 핵심 지표
+    'ㅇㅎ', 'ㅎㅂ', '후방', '약후', 'nsfw', '수위', '🔞', 
+    # 피지컬/의상
+    '피지컬', '몸매', '골반', '뒤태', '수영복', '비키니', '레깅스', '스타킹', '청순',
+    # 인물/직업
+    '모델', '화보', '처자', '아이돌', '치어리더', '레이싱', '그라비아', '직캠', 'bj',
+    # 감탄사/기타
+    'ㅗㅜㅑ', '눈정화', '눈호강', '지림', '움짤', '레전드']
+log("⏰ 루리웹 베스트/일반 하이브리드 수집 가동...")
     
     kst = timezone(timedelta(hours=9))
     now = datetime.now(kst)
     limit_time = now - timedelta(hours=12)
     
-    # 세션을 사용해 접속 신뢰도를 높입니다.
     session = requests.Session()
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Referer": "https://bbs.ruliweb.com/"
-    }
-    
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     filtered_items = []
+
+    # 2. 베스트 탭과 일반 탭을 모두 확인합니다.
+    targets = [
+        "https://bbs.ruliweb.com/community/board/300143/list?view=best", # 베스트 (고퀄리티)
+        "https://bbs.ruliweb.com/community/board/300143/list"           # 일반 (실시간)
+    ]
     
-    for page in range(1, 11): # 일단 10페이지까지만
-        url = f"https://bbs.ruliweb.com/community/board/300143/list?page={page}"
+    for url in targets:
         try:
             res = session.get(url, headers=headers, timeout=15)
             soup = BeautifulSoup(res.text, 'html.parser')
             
-            # [진단] 페이지 제목 확인 (차단 여부 체크)
-            if page == 1:
-                page_title = soup.title.text if soup.title else "제목 없음"
-                log(f"🔎 접속 페이지 확인: {page_title.strip()}")
-            
-            # 클래스명 대신 '게시글 링크' 패턴으로 직접 접근
-            # 루리웹 게시글 링크는 보통 /community/board/300143/read/... 형태입니다.
+            # 클래스에 의존하지 않고 모든 <a> 태그를 뒤집니다.
             links = soup.find_all('a', href=True)
-            page_found = 0
             
             for a in links:
                 href = a['href']
+                # 게시글 읽기 주소 패턴만 골라냅니다.
                 if '/read/' in href and not 'comment' in href:
                     title = a.get_text(strip=True)
-                    if any(word in title.lower() for word in KEYWORDS):
-                        # 중복 방지
-                        if any(item['url'] == href for item in filtered_items): continue
+                    
+                    # 3. 키워드 검사 (공백 제거 후 비교하여 정확도 상승)
+                    clean_title = title.replace(" ", "").lower()
+                    if any(word in clean_title for word in KEYWORDS):
+                        # 중복 제거
+                        full_url = href if href.startswith('http') else "https://bbs.ruliweb.com" + href
+                        if any(item['url'] == full_url for item in filtered_items): continue
+                        
+                        # 썸네일 찾기 (현재 링크의 부모 요소 주변 탐색)
+                        thumb = ""
+                        parent = a.find_parent('tr')
+                        if parent:
+                            img = parent.select_one('img.thumb')
+                            if img and img.has_attr('src'):
+                                thumb = "https:" + img['src'] if img['src'].startswith('//') else img['src']
                         
                         filtered_items.append({
                             "site": "루리웹(NSFW)",
                             "title": title,
-                            "url": href,
-                            "thumb": "", 
+                            "url": full_url,
+                            "thumb": thumb,
                             "date": now.strftime("%m-%d %H:%M")
                         })
-                        page_found += 1
-            
-            log(f"📄 {page}페이지 분석 완료 (매칭 {page_found}건)")
-            
+            log(f"🔎 {url.split('view=')[-1] if 'view=' in url else 'general'} 분석 완료")
         except Exception as e:
-            log(f"❌ {page}페이지 에러: {e}")
-            break
+            log(f"❌ 접속 에러: {e}")
 
-    log(f"✅ 최종 {len(filtered_items)}개 확보")
+    # 최신순 정렬
+    filtered_items.sort(key=lambda x: x['date'], reverse=True)
+    log(f"✅ 최종 {len(filtered_items)}개 확보 성공")
     return filtered_items
 
 def upload_to_kv(data):
