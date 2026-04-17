@@ -16,11 +16,30 @@ def log(msg):
 # 설정값 (팀장님 ID 유지)
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN")
 CF_ACCOUNT_ID = "30004ae152eccf899701379d0aab7ab6"
-CF_KV_ID = "85afe835a37746c6b8d8ad2ecd72e1f8"
+CF_KV_ID = "여기에_KV_ID_입력"
+
+def crawl_google_news():
+    log("🔗 구글 뉴스 수집 중...")
+    url = "https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko"
+    try:
+        res = requests.get(url, timeout=10)
+        soup = BeautifulSoup(res.text, 'html.parser')
+        items = []
+        for item in soup.find_all('item')[:10]:
+            items.append({
+                "site": "뉴스",
+                "title": item.title.text,
+                "url": item.link.next_sibling.strip() if item.link else "#",
+                "thumb": "",
+                "date": str(datetime.now())
+            })
+        log(f"✅ 뉴스 {len(items)}개 성공")
+        return items
+    except: return []
 
 def crawl_ruliweb():
     # 키워드 대폭 보강 (팀장님, 단어 하나에 일희일비하지 않게 그물을 넓혔습니다)
-    KEYWORDS = ['ㅇㅎ', '후방', 'ㅎㅂ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '눈정화', '모델', '레이싱', '아이돌', '처자', '뒤태', '뒷태']
+    KEYWORDS = ['ㅇㅎ', '후방', 'ㅎㅂ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '눈정화', '모델', '레이싱', '아이돌', '처자']
     log("⏰ 루리웹 유머 '일반 목록' 저인망 수집 가동 (최근 12시간 이내)")
     
     from datetime import timezone
@@ -97,7 +116,7 @@ def crawl_ruliweb():
     
     log(f"✅ 최종 {len(sorted_results)}개의 보물 확보 완료!")
     return sorted_results
-    
+
 def upload_to_kv(data):
     log(f"📤 KV 업로드 중... (총 {len(data)}개)")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/storage/kv/namespaces/{CF_KV_ID}/values/latest.json"
