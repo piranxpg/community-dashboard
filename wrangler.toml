@@ -1,0 +1,7 @@
+name = "community-dashboard"
+compatibility_date = "2024-04-17"
+pages_build_output_dir = "."
+
+[[kv_namespaces]]
+binding = "COMMUNITY_KV"
+id = "85afe835a37746c6b8d8ad2ecd72e1f8"
