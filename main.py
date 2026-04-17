@@ -38,10 +38,10 @@ def crawl_google_news():
     except: return []
 
 def crawl_ruliweb():
-    KEYWORDS = ['후방', 'ㅎㅂ', 'ㅇㅎ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '눈정화', '모델']
+    # 필터링 키워드 더욱 확장 (팀장님 취향 저격용)
+    KEYWORDS = ['후방', 'ㅎㅂ', 'ㅇㅎ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ', '눈정화', '모델', '레이싱', '아이돌']
     log("⏰ 최근 12시간 이내의 '후방 주의' 게시글 탐색 시작 (최대 3페이지)")
     
-    # 1. 한국 시간(KST) 강제 설정 (UTC+9)
     from datetime import timezone
     kst = timezone(timedelta(hours=9))
     now = datetime.now(kst)
@@ -50,7 +50,7 @@ def crawl_ruliweb():
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     filtered_items = []
     
-    for page in range(1, 4):
+    for page in range(1, 4): # 3페이지까지 샅샅이 뒤집니다.
         url = f"https://bbs.ruliweb.com/community/board/300143/list?page={page}"
         try:
             res = requests.get(url, headers=headers, timeout=15)
@@ -58,44 +58,47 @@ def crawl_ruliweb():
             rows = soup.select('tr.table_body')
             
             if not rows: break
-            log(f"📄 {page}페이지 분석 중...")
+            log(f"📄 {page}페이지 분석 중 (총 {len(rows)}개 행)...")
             
             for row in rows:
-                # [수정] 공지사항 건너뛰기
-                # 루리웹 공지글은 id(번호) 칸에 '공지'라고 적혀 있거나 별도의 클래스가 있습니다.
+                # 1. 공지사항 원천 차단
+                # tr 태그 자체에 notice 클래스가 있거나, 번호 칸에 '공지'라고 적힌 경우 스킵
+                if 'notice' in row.get('class', []): continue
+                
                 id_el = row.select_one('td.id')
-                if id_el and '공지' in id_el.text:
-                    continue # 공지사항은 시간 체크 안 하고 패스!
+                if id_el and ('공지' in id_el.text or not id_el.text.strip().isdigit()):
+                    continue
 
                 time_el = row.select_one('td.time')
                 if not time_el: continue
                 time_str = time_el.text.strip()
+                if not time_str: continue
                 
                 try:
-                    # 시간 데이터 파싱
-                    if ':' in time_str:
+                    # 시간/날짜 파싱
+                    if ':' in time_str: # 오늘 올라온 글 (HH:mm)
                         h, m = map(int, time_str.split(':'))
-                        # 오늘 날짜에 KST 시간 적용
                         post_time = now.replace(hour=h, minute=m, second=0, microsecond=0)
-                        # 만약 post_time이 미래라면 어제 시간으로 간주
-                        if post_time > now:
-                            post_time -= timedelta(days=1)
-                    else:
+                        if post_time > now: post_time -= timedelta(days=1)
+                    else: # 예전 글 (YYYY.MM.DD)
                         post_time = datetime.strptime(time_str, "%Y.%m.%d").replace(tzinfo=kst)
                     
-                    # 2. 12시간 지났는지 엄격히 확인
+                    # 2. 12시간 필터링
+                    # [중요] 여기서 멈추지 않고, 12시간이 넘은 글은 '이 행만' 무시하고 다음 행으로 넘어갑니다.
                     if post_time < limit_time:
-                        log(f"🛑 12시간 이전 게시물 도달 ({post_time.strftime('%H:%M')}), 탐색 종료.")
-                        return filtered_items # 바로 함수 종료 및 결과 반환
+                        continue 
                         
-                    # 제목 키워드 필터링
+                    # 3. 제목 키워드 필터링
                     subject_el = row.select_one('a.subject')
+                    if not subject_el: continue
                     title = subject_el.text.strip()
+                    
                     if any(word in title.lower() for word in KEYWORDS):
                         thumb = ""
                         img_el = row.select_one('img.thumb')
                         if img_el and img_el.has_attr('src'):
-                            thumb = "https:" + img_el['src'] if img_el['src'].startswith('//') else img_el['src']
+                            src = img_el['src']
+                            thumb = "https:" + src if src.startswith('//') else src
                             
                         filtered_items.append({
                             "site": "루리웹(NSFW)",
@@ -106,11 +109,12 @@ def crawl_ruliweb():
                         })
                 except: continue
         except Exception as e:
-            log(f"❌ 에러: {e}")
+            log(f"❌ {page}페이지 에러: {e}")
             break
 
     log(f"✅ 최종 {len(filtered_items)}개의 보물 확보 완료!")
     return filtered_items
+    
 def upload_to_kv(data):
     log(f"📤 KV 업로드 중... (총 {len(data)}개)")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/storage/kv/namespaces/{CF_KV_ID}/values/latest.json"
