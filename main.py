@@ -38,46 +38,40 @@ def crawl_google_news():
     except: return []
 
 def crawl_ruliweb():
-    log("🔗 루리웹(베스트) 수집 시도...")
+    log("🔗 루리웹(베스트) 썸네일 포함 수집 시도...")
     url = "https://m.ruliweb.com/best/all/now"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15",
-        "Referer": "https://m.ruliweb.com/"
-    }
+    headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X)"}
     try:
         res = requests.get(url, headers=headers, timeout=15)
         soup = BeautifulSoup(res.text, 'html.parser')
         items = []
         
-        # 1안: 기존 선택자 보강
-        targets = soup.select('.list_body a.subject, .best_list a.subject, a.text_wrapper')
-        
-        # 2안: 선택자가 실패할 경우를 대비해 모든 <a> 태그 중 베스트 링크인 것 추출
-        if not targets:
-            targets = [a for a in soup.find_all('a', href=True) if '/best/board/' in a['href']]
-
-        for a in targets[:12]:
+        # 루리웹의 베스트 리스트 단위로 반복
+        for li in soup.select('.list_body li'):
+            a = li.select_one('a.subject')
+            if not a: continue
+            
             title = a.text.strip()
             link = a['href']
-            if title and len(title) > 5: # 너무 짧은 메뉴명 등은 제외
+            
+            # 썸네일 이미지 찾기
+            img_el = li.select_one('img.thumbnail') # 루리웹 모바일의 전형적인 썸네일 클래스
+            thumb = ""
+            if img_el and img_el.has_attr('src'):
+                thumb = img_el['src']
+                if thumb.startswith('//'): thumb = 'https:' + thumb
+            
+            if title and len(title) > 5:
                 items.append({
                     "site": "루리웹",
                     "title": title,
                     "url": link if link.startswith('http') else "https://m.ruliweb.com" + link,
-                    "thumb": "",
+                    "thumb": thumb, # 이제 빈칸이 아닌 이미지 주소를 넣습니다!
                     "date": str(datetime.now())
                 })
         
-        # 중복 제거 (제목 기준)
-        seen = set()
-        unique_items = []
-        for item in items:
-            if item['title'] not in seen:
-                seen.add(item['title'])
-                unique_items.append(item)
-
-        log(f"✅ 루리웹 {len(unique_items)}개 수집 성공")
-        return unique_items
+        log(f"✅ 루리웹 {len(items)}개 (썸네일 포함) 수집 성공")
+        return items[:12]
     except Exception as e:
         log(f"❌ 루리웹 에러: {e}")
         return []
