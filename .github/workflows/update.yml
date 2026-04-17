@@ -18,7 +18,7 @@ jobs:
           python-version: '3.10'
           
       - name: 필요 패키지(requests) 설치
-        run: pip install requests beautifulsoup4 lxml
+        run: pip install requests beautifulsoup4
         
       - name: 크롤러 실행 및 KV 전송
         env:
