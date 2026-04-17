@@ -38,25 +38,49 @@ def crawl_google_news():
     except: return []
 
 def crawl_ruliweb():
-    """루리웹 (해외 IP 차단이 비교적 덜함)"""
-    log("🔗 루리웹 수집 중...")
+    log("🔗 루리웹(베스트) 수집 시도...")
     url = "https://m.ruliweb.com/best/all/now"
-    headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X)"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15",
+        "Referer": "https://m.ruliweb.com/"
+    }
     try:
-        res = requests.get(url, headers=headers, timeout=10)
+        res = requests.get(url, headers=headers, timeout=15)
         soup = BeautifulSoup(res.text, 'html.parser')
         items = []
-        for a in soup.select('.list_body .subject')[:10]:
-            items.append({
-                "site": "루리웹",
-                "title": a.text.strip(),
-                "url": a['href'],
-                "thumb": "",
-                "date": str(datetime.now())
-            })
-        log(f"✅ 루리웹 {len(items)}개 성공")
-        return items
-    except: return []
+        
+        # 1안: 기존 선택자 보강
+        targets = soup.select('.list_body a.subject, .best_list a.subject, a.text_wrapper')
+        
+        # 2안: 선택자가 실패할 경우를 대비해 모든 <a> 태그 중 베스트 링크인 것 추출
+        if not targets:
+            targets = [a for a in soup.find_all('a', href=True) if '/best/board/' in a['href']]
+
+        for a in targets[:12]:
+            title = a.text.strip()
+            link = a['href']
+            if title and len(title) > 5: # 너무 짧은 메뉴명 등은 제외
+                items.append({
+                    "site": "루리웹",
+                    "title": title,
+                    "url": link if link.startswith('http') else "https://m.ruliweb.com" + link,
+                    "thumb": "",
+                    "date": str(datetime.now())
+                })
+        
+        # 중복 제거 (제목 기준)
+        seen = set()
+        unique_items = []
+        for item in items:
+            if item['title'] not in seen:
+                seen.add(item['title'])
+                unique_items.append(item)
+
+        log(f"✅ 루리웹 {len(unique_items)}개 수집 성공")
+        return unique_items
+    except Exception as e:
+        log(f"❌ 루리웹 에러: {e}")
+        return []
 
 def upload_to_kv(data):
     log(f"📤 KV 업로드 중... (총 {len(data)}개)")
