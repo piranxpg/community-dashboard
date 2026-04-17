@@ -19,30 +19,37 @@
     <div class="grid" id="dashboard">데이터 로딩 중...</div>
 
     <script>
-        async function loadData() {
-            try {
-                // 방금 만든 API에서 데이터를 가져옵니다.
-                const response = await fetch('/api/data');
-                const data = await response.json();
-                const container = document.getElementById('dashboard');
-                container.innerHTML = '';
-                
-                data.forEach(item => {
-                    const card = document.createElement('div');
-                    card.className = 'card';
-                    card.innerHTML = `
-                        <div class="site-badge">${item.site}</div>
-                        <img src="${item.thumb}" alt="썸네일" onerror="this.src='https://via.placeholder.com/150?text=No+Image'">
-                        <p class="title">${item.title}</p>
-                        <p class="date">${item.date.split('.')[0]}</p>
-                    `;
-                    container.appendChild(card);
-                });
-            } catch (error) {
-                document.getElementById('dashboard').innerHTML = '데이터를 불러오지 못했습니다.';
-            }
+    async function loadData() {
+        try {
+            const response = await fetch('/api/data');
+            if (!response.ok) throw new Error('데이터 응답 불안정');
+            
+            const data = await response.json();
+            const container = document.getElementById('dashboard');
+            container.innerHTML = '';
+            
+            data.forEach(item => {
+                const card = document.createElement('div');
+                card.className = 'card';
+                // onerror 부분에 외부 주소 대신, 텍스트로 대체하는 로직을 넣었습니다.
+                card.innerHTML = `
+                    <div class="site-badge">${item.site}</div>
+                    <div style="width:100%; height:150px; background:#333; display:flex; align-items:center; justify-content:center; border-radius:4px; margin-bottom:10px;">
+                        <img src="${item.thumb}" alt="썸네일" 
+                             style="width:100%; height:100%; object-fit:cover;"
+                             onerror="this.style.display='none'; this.parentElement.innerHTML='<span style=color:#666>No Image</span>'">
+                    </div>
+                    <p class="title">${item.title}</p>
+                    <p class="date">${item.date.split('.')[0]}</p>
+                `;
+                container.appendChild(card);
+            });
+        } catch (error) {
+            console.error(error);
+            document.getElementById('dashboard').innerHTML = '데이터를 불러오는 중입니다... (잠시만 기다려주세요)';
         }
-        loadData();
-    </script>
+    }
+    loadData();
+</script>
 </body>
 </html>
