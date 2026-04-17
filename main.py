@@ -37,55 +37,63 @@ def crawl_google_news():
         return items
     except: return []
 
-def crawl_ruliweb():
-    # 1. 타겟 키워드 설정 (팀장님이 원하시는 필터링 목록)
-    KEYWORDS = ['후방', 'ㅎㅂ', 'ㅇㅎ', '약후', 'nsfw', '피지컬', '몸매']
+def crawl_ruliweb_with_time():
+    KEYWORDS = ['후방', 'ㅎㅂ', 'ㅇㅎ', '약후', 'nsfw', '피지컬', '몸매', '수영복', '비키니', 'ㅗㅜㅑ']
+    log("⏰ 최근 12시간 이내의 '후방 주의' 게시글 수집을 시작합니다...")
     
-    log("🔗 루리웹 유머게시판(베스트) 필터링 수집 가동...")
+    now = datetime.now()
+    limit_time = now - timedelta(hours=12)
     
-    # 루리웹 유머 게시판 베스트 주소
-    url = "https://bbs.ruliweb.com/community/board/300143/list?view=best"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-    
-    try:
-        res = requests.get(url, headers=headers, timeout=15)
+    all_filtered_items = []
+    page = 1
+    stop_scraping = False
+
+    while not stop_scraping and page <= 5:  # 최대 5페이지까지만 탐색 (과부하 방지)
+        url = f"https://bbs.ruliweb.com/community/board/300143/list?page={page}"
+        res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
         soup = BeautifulSoup(res.text, 'html.parser')
-        items = []
         
-        # 게시판의 각 행(tr)을 가져옵니다.
         rows = soup.select('tr.table_body')
+        if not rows: break
+        
+        log(f"📄 {page}페이지 분석 중...")
         
         for row in rows:
-            subject_el = row.select_one('a.subject')
-            if not subject_el: continue
+            # 1. 시간 데이터 파싱
+            time_el = row.select_one('td.time')
+            if not time_el: continue
             
-            title = subject_el.text.strip()
-            link = subject_el['href']
+            time_str = time_el.text.strip() # 예: "15:30" 또는 "2026.04.16"
             
-            # 2. 핵심 로직: 제목에 키워드가 포함되어 있는지 검사
-            # (대소문자 구분 없이 확인하기 위해 lower() 사용)
-            if any(word in title.lower() for word in KEYWORDS):
-                thumb = ""
-                img_el = row.select_one('img.thumb')
-                if img_el and img_el.has_attr('src'):
-                    thumb = img_el['src']
-                    if thumb.startswith('//'): thumb = 'https:' + thumb
+            try:
+                if ':' in time_str: # 오늘 올라온 글
+                    hour, minute = map(int, time_str.split(':'))
+                    post_time = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                else: # 날짜로 표시된 이전 글
+                    post_time = datetime.strptime(time_str, "%Y.%m.%d")
                 
-                items.append({
-                    "site": "루리웹(필터)",
-                    "title": title,
-                    "url": link,
-                    "thumb": thumb,
-                    "date": str(datetime.now())
-                })
+                # 2. 12시간 지났는지 체크
+                if post_time < limit_time:
+                    stop_scraping = True # 12시간 이전 글을 만나는 순간 루프 종료 준비
+                    continue 
+
+                # 3. 키워드 필터링 진행
+                subject_el = row.select_one('a.subject')
+                title = subject_el.text.strip()
+                if any(word in title.lower() for word in KEYWORDS):
+                    all_filtered_items.append({
+                        "site": "루리웹(12h)",
+                        "title": title,
+                        "url": subject_el['href'],
+                        "thumb": "", # 썸네일 로직 추가 가능
+                        "date": post_time.strftime("%Y-%m-%d %H:%M")
+                    })
+            except: continue
+            
+        page += 1
         
-        log(f"✅ 필터링 결과: {len(items)}개의 '후방 주의' 게시글 발견")
-        return items
-    except Exception as e:
-        log(f"❌ 루리웹 필터링 수집 에러: {e}")
-        return []
+    log(f"✅ 총 {len(all_filtered_items)}개의 최근 게시글을 확보했습니다.")
+    return all_filtered_items
 
 def upload_to_kv(data):
     log(f"📤 KV 업로드 중... (총 {len(data)}개)")
