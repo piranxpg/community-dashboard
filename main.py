@@ -1,114 +1,365 @@
-import os, json, requests, sys, warnings
-from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
+import os
+import json
+import re
+import sys
+import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
-warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
+import requests
+from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
 sys.stdout.reconfigure(line_buffering=True)
 
-def log(msg):
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+KST = timezone(timedelta(hours=9))
+BASE_URL = "https://bbs.ruliweb.com"
 
-# [설정값]
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN")
 CF_ACCOUNT_ID = "30004ae152eccf899701379d0aab7ab6"
-CF_KV_ID = "85afe835a37746c6b8d8ad2ecd72e1f8" 
+CF_KV_ID = "85afe835a37746c6b8d8ad2ecd72e1f8"
+CF_KV_KEY = "latest.json"
 
-def crawl_google_news():
-    log("🔗 구글 뉴스 수집 중...")
-    try:
-        res = requests.get("https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko", timeout=10)
-        soup = BeautifulSoup(res.text, 'html.parser')
-        items = [{"site": "뉴스", "title": item.title.text, "url": item.link.next_sibling.strip() if item.link else "#", "thumb": "", "date": str(datetime.now())} for item in soup.find_all('item')[:10]]
-        log(f"✅ 뉴스 {len(items)}개 성공")
-        return items
-    except: return []
+RULIWEB_BOARD_ID = os.getenv("RULIWEB_BOARD_ID", "300143").strip()
+MAX_PAGES = int(os.getenv("MAX_PAGES", "10"))
+LOOKBACK_HOURS = int(os.getenv("LOOKBACK_HOURS", "72"))
+REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "15"))
+DETAIL_FETCH_DELAY = float(os.getenv("DETAIL_FETCH_DELAY", "0.15"))
+ALLOW_EMPTY_UPLOAD = os.getenv("ALLOW_EMPTY_UPLOAD", "false").lower() == "true"
 
-def crawl_ruliweb():
-    KEYWORDS = [
-        'ㅇㅎ', 'ㅎㅂ', '후방', '약후', 'nsfw', '수위', '🔞', 
-        '피지컬', '몸매', '골반', '뒤태', '수영복', '비키니', '레깅스', '스타킹', '청순',
-        '모델', '화보', '처자', '아이돌', '치어리더', '레이싱', '그라비아', '직캠', 'bj',
-        'ㅗㅜㅑ', '눈정화', '눈호강', '지림', '움짤', '레전드'
-    ]
-    
-    log("⏰ 루리웹 하이브리드(페이지 확장) 수집 가동...")
-    
-    kst = timezone(timedelta(hours=9))
-    now = datetime.now(kst)
-    limit_time = now - timedelta(hours=12)
-    
+KEYWORDS = [
+    "ㅇㅎ", "ㅎㅂ", "후방", "약후", "nsfw", "수위", "🔞",
+    "피지컬", "몸매", "골반", "뒤태", "수영복", "비키니", "레깅스", "스타킹",
+    "모델", "화보", "처자", "아이돌", "치어리더", "그라비아", "직캠", "bj",
+    "ㅗㅜㅑ", "눈정화", "눈호강", "움짤",
+]
+
+NORMALIZED_KEYWORDS = [re.sub(r"\s+", "", k).lower() for k in KEYWORDS]
+
+
+def log(msg: str) -> None:
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def build_session() -> requests.Session:
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        backoff_factor=1.0,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=frozenset(["GET", "HEAD"]),
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+
     session = requests.Session()
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-    filtered_items = []
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    session.headers.update(
+        {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        }
+    )
+    return session
 
-    # [수정] 베스트 1페이지 + 일반 목록 1~3페이지를 탐색합니다.
-    target_pages = [
-        "https://bbs.ruliweb.com/community/board/300143/list?view=best",
-        "https://bbs.ruliweb.com/community/board/300143/list?page=1",
-        "https://bbs.ruliweb.com/community/board/300143/list?page=2",
-        "https://bbs.ruliweb.com/community/board/300143/list?page=3"
+
+def canonicalize_url(url: str) -> str:
+    if not url:
+        return ""
+    absolute = urljoin(BASE_URL, url)
+    parts = urlsplit(absolute)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def normalize_text(text: str) -> str:
+    return re.sub(r"\s+", "", text or "").lower()
+
+
+def title_matches(title: str) -> bool:
+    clean = normalize_text(title)
+    return any(keyword in clean for keyword in NORMALIZED_KEYWORDS)
+
+
+def pick_attr(tag, *attrs: str) -> str:
+    if not tag:
+        return ""
+    for attr in attrs:
+        value = (tag.get(attr) or "").strip()
+        if value:
+            if value.startswith("//"):
+                return "https:" + value
+            return urljoin(BASE_URL, value)
+    return ""
+
+
+def looks_like_datetime(text: str) -> bool:
+    text = (text or "").strip()
+    patterns = [
+        r"^\d{2}:\d{2}$",
+        r"^\d{4}[.\-/]\d{2}[.\-/]\d{2}$",
+        r"^\d{4}[.\-/]\d{2}[.\-/]\d{2}\s+\d{2}:\d{2}(:\d{2})?$",
+        r"^\d{2}[.\-/]\d{2}\s+\d{2}:\d{2}$",
     ]
-    
-    for url in target_pages:
+    return any(re.fullmatch(pattern, text) for pattern in patterns)
+
+
+def parse_datetime_text(text: str, now: datetime) -> datetime | None:
+    if not text:
+        return None
+
+    value = text.strip()
+    formats = [
+        "%H:%M",
+        "%Y.%m.%d",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%Y.%m.%d %H:%M",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M",
+        "%Y.%m.%d %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%m/%d %H:%M",
+        "%m-%d %H:%M",
+    ]
+
+    for fmt in formats:
         try:
-            res = session.get(url, headers=headers, timeout=15)
-            soup = BeautifulSoup(res.text, 'html.parser')
-            links = soup.find_all('a', href=True)
-            
-            page_found = 0
-            for a in links:
-                href = a['href']
-                if '/read/' in href and not 'comment' in href:
-                    title = a.get_text(strip=True)
-                    clean_title = title.replace(" ", "").lower()
-                    if any(word in clean_title for word in KEYWORDS):
-                        full_url = href if href.startswith('http') else "https://bbs.ruliweb.com" + href
-                        
-                        # 중복 제거
-                        if any(item['url'] == full_url for item in filtered_items): continue
-                        
-                        thumb = ""
-                        parent = a.find_parent('tr')
-                        if parent:
-                            img = parent.select_one('img.thumb')
-                            if img and img.has_attr('src'):
-                                thumb = "https:" + img['src'] if img['src'].startswith('//') else img['src']
-                        
-                        filtered_items.append({
-                            "site": "루리웹(NSFW)",
-                            "title": title,
-                            "url": full_url,
-                            "thumb": thumb,
-                            "date": now.strftime("%m-%d %H:%M")
-                        })
-                        page_found += 1
-            log(f"🔎 {url.split('page=')[-1] if 'page=' in url else 'best'} 분석 완료 ({page_found}건 발견)")
-        except Exception as e:
-            log(f"❌ 접속 에러: {e}")
+            parsed = datetime.strptime(value, fmt)
+            if fmt == "%H:%M":
+                return now.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
+            if fmt in ("%m/%d %H:%M", "%m-%d %H:%M"):
+                return parsed.replace(year=now.year, tzinfo=KST)
+            return parsed.replace(tzinfo=KST)
+        except ValueError:
+            continue
 
-    filtered_items.sort(key=lambda x: x['date'], reverse=True)
-    log(f"✅ 최종 {len(filtered_items)}개 확보 성공")
-    return filtered_items
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", value):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(KST)
+        except ValueError:
+            return None
 
-def upload_to_kv(data):
-    if not CF_KV_ID or "KV_ID" in CF_KV_ID:
-        log("🚨 KV ID가 설정되지 않았습니다!")
-        return
-
-    log(f"📤 KV 업로드 시도 (데이터 {len(data)}개)...")
-    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/storage/kv/namespaces/{CF_KV_ID}/values/latest.json"
-    headers = {"Authorization": f"Bearer {CF_API_TOKEN}", "Content-Type": "application/json"}
-    
     try:
-        res = requests.put(url, headers=headers, data=json.dumps(data, ensure_ascii=False), timeout=15)
+        return datetime.fromisoformat(value).astimezone(KST)
+    except ValueError:
+        return None
+
+
+def extract_row_datetime_text(row) -> str:
+    selectors = [
+        "td.time",
+        "td.date",
+        "span.time",
+        "span.date",
+        ".time",
+        ".date",
+    ]
+    for selector in selectors:
+        node = row.select_one(selector)
+        if node:
+            text = node.get_text(" ", strip=True)
+            if looks_like_datetime(text):
+                return text
+
+    for text in row.stripped_strings:
+        if looks_like_datetime(text):
+            return text
+
+    return ""
+
+
+def extract_title_anchor(row):
+    anchors = []
+    for a in row.select('a[href*="/read/"]'):
+        href = a.get("href", "")
+        if "comment" in href:
+            continue
+        title = a.get_text(" ", strip=True)
+        if not title:
+            continue
+        anchors.append((len(title), a, title))
+
+    if not anchors:
+        return None, "", ""
+
+    anchors.sort(key=lambda item: item[0], reverse=True)
+    _, a, title = anchors[0]
+    return a, canonicalize_url(a.get("href", "")), title
+
+
+def extract_thumb_from_row(row) -> str:
+    for img in row.select("img"):
+        thumb = pick_attr(img, "data-src", "src", "data-original", "data-lazy-src")
+        if thumb:
+            return thumb
+    return ""
+
+
+def fetch_detail_meta(session: requests.Session, url: str, now: datetime) -> dict:
+    meta = {"thumb": "", "date_dt": None}
+
+    try:
+        res = session.get(url, timeout=REQUEST_TIMEOUT)
+        if res.status_code != 200:
+            log(f"⚠️ 상세 페이지 응답 이상 {res.status_code}: {url}")
+            return meta
+
+        soup = BeautifulSoup(res.text, "html.parser")
+
+        og_image = soup.select_one('meta[property="og:image"], meta[name="og:image"]')
+        if og_image:
+            meta["thumb"] = pick_attr(og_image, "content")
+
+        date_candidates = []
+        for selector, attr in [
+            ('meta[property="article:published_time"]', "content"),
+            ('meta[property="og:pubdate"]', "content"),
+            ('meta[name="pubdate"]', "content"),
+            ('time[datetime]', "datetime"),
+            ('meta[itemprop="datePublished"]', "content"),
+        ]:
+            node = soup.select_one(selector)
+            if node:
+                value = (node.get(attr) or "").strip()
+                if value:
+                    date_candidates.append(value)
+
+        for candidate in date_candidates:
+            parsed = parse_datetime_text(candidate, now)
+            if parsed:
+                meta["date_dt"] = parsed
+                break
+
+        return meta
+
+    except Exception as exc:
+        log(f"⚠️ 상세 페이지 파싱 실패: {url} / {exc}")
+        return meta
+
+
+def crawl_ruliweb() -> list[dict]:
+    board_base = f"{BASE_URL}/community/board/{RULIWEB_BOARD_ID}"
+    now = datetime.now(KST)
+    limit_time = now - timedelta(hours=LOOKBACK_HOURS)
+
+    session = build_session()
+    target_urls = [f"{board_base}/list?view=best"] + [
+        f"{board_base}/list?page={page}" for page in range(1, MAX_PAGES + 1)
+    ]
+
+    seen = set()
+    items = []
+
+    log(f"⏰ 루리웹 수집 시작 / board={RULIWEB_BOARD_ID} / pages={MAX_PAGES} / lookback={LOOKBACK_HOURS}h")
+
+    for list_url in target_urls:
+        try:
+            res = session.get(list_url, timeout=REQUEST_TIMEOUT)
+            if res.status_code != 200:
+                log(f"⚠️ 목록 페이지 응답 이상 {res.status_code}: {list_url}")
+                continue
+
+            soup = BeautifulSoup(res.text, "html.parser")
+            rows = soup.select("tr")
+            page_count = 0
+
+            for row in rows:
+                anchor, full_url, title = extract_title_anchor(row)
+                if not anchor or not full_url or not title:
+                    continue
+
+                if full_url in seen:
+                    continue
+
+                if not title_matches(title):
+                    continue
+
+                thumb = extract_thumb_from_row(row)
+
+                row_date_text = extract_row_datetime_text(row)
+                date_dt = parse_datetime_text(row_date_text, now)
+
+                detail_meta = fetch_detail_meta(session, full_url, now)
+                if detail_meta["thumb"] and not thumb:
+                    thumb = detail_meta["thumb"]
+                if detail_meta["date_dt"]:
+                    date_dt = detail_meta["date_dt"]
+
+                if date_dt and date_dt < limit_time:
+                    continue
+
+                seen.add(full_url)
+                items.append(
+                    {
+                        "site": "루리웹",
+                        "title": title,
+                        "url": full_url,
+                        "thumb": thumb,
+                        "date": (date_dt or now).strftime("%Y-%m-%d %H:%M:%S"),
+                        "epoch": int((date_dt or now).timestamp()),
+                    }
+                )
+                page_count += 1
+
+                if DETAIL_FETCH_DELAY > 0:
+                    time.sleep(DETAIL_FETCH_DELAY)
+
+            log(f"🔎 {list_url} -> {page_count}건 누적")
+
+        except Exception as exc:
+            log(f"❌ 목록 페이지 처리 실패: {list_url} / {exc}")
+
+    items.sort(key=lambda item: item["epoch"], reverse=True)
+    log(f"✅ 최종 {len(items)}건 확보")
+    return items
+
+
+def upload_to_kv(data: list[dict]) -> bool:
+    if not CF_API_TOKEN or not CF_ACCOUNT_ID or not CF_KV_ID:
+        log("🚨 Cloudflare 환경변수(CF_API_TOKEN / CF_ACCOUNT_ID / CF_KV_ID)가 비어 있습니다.")
+        return False
+
+    if not data and not ALLOW_EMPTY_UPLOAD:
+        log("⚠️ 수집 결과가 0건이라 KV를 덮어쓰지 않습니다. (ALLOW_EMPTY_UPLOAD=false)")
+        return False
+
+    key = quote(CF_KV_KEY, safe="")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/storage/kv/namespaces/{CF_KV_ID}/values/{key}"
+    headers = {
+        "Authorization": f"Bearer {CF_API_TOKEN}",
+        "Content-Type": "application/json; charset=utf-8",
+    }
+
+    payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+    try:
+        res = requests.put(url, headers=headers, data=payload, timeout=REQUEST_TIMEOUT)
         if res.status_code == 200:
-            log("✨ 대시보드 업데이트 성공!")
-        else:
-            log(f"⚠️ 업로드 실패 ({res.status_code}): {res.text}")
-    except Exception as e:
-        log(f"❌ KV 에러: {e}")
+            log(f"✨ KV 업로드 성공 / key={CF_KV_KEY} / items={len(data)}")
+            return True
+
+        log(f"⚠️ KV 업로드 실패 {res.status_code}: {res.text}")
+        return False
+
+    except Exception as exc:
+        log(f"❌ KV 업로드 예외: {exc}")
+        return False
+
+
+def main() -> int:
+    items = crawl_ruliweb()
+    ok = upload_to_kv(items)
+    return 0 if ok else 1
+
 
 if __name__ == "__main__":
-    # 구글 뉴스 10개 + 루리웹 필터링 결과를 합쳐서 보냅니다.
-    results = crawl_google_news() + crawl_ruliweb()
-    upload_to_kv(results)
+    raise SystemExit(main())
