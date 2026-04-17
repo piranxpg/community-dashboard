@@ -16,17 +16,20 @@ sys.stdout.reconfigure(line_buffering=True)
 KST = timezone(timedelta(hours=9))
 BASE_URL = "https://bbs.ruliweb.com"
 
-CF_API_TOKEN = os.environ.get("CF_API_TOKEN")
+# Cloudflare 설정
+CF_API_TOKEN = os.getenv("CF_API_TOKEN", "").strip()
 CF_ACCOUNT_ID = "30004ae152eccf899701379d0aab7ab6"
 CF_KV_ID = "85afe835a37746c6b8d8ad2ecd72e1f8"
 CF_KV_KEY = "latest.json"
 
+# 크롤링 설정
 RULIWEB_BOARD_ID = os.getenv("RULIWEB_BOARD_ID", "300143").strip()
-MAX_PAGES = int(os.getenv("MAX_PAGES", "10"))
-LOOKBACK_HOURS = int(os.getenv("LOOKBACK_HOURS", "72"))
+MAX_PAGES = int(os.getenv("MAX_PAGES", "50"))
+LOOKBACK_HOURS = int(os.getenv("LOOKBACK_HOURS", "720"))   # 기본 30일
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "15"))
 DETAIL_FETCH_DELAY = float(os.getenv("DETAIL_FETCH_DELAY", "0.15"))
 ALLOW_EMPTY_UPLOAD = os.getenv("ALLOW_EMPTY_UPLOAD", "false").lower() == "true"
+MAX_STORED_ITEMS = int(os.getenv("MAX_STORED_ITEMS", "2000"))
 
 KEYWORDS = [
     "ㅇㅎ", "ㅎㅂ", "후방", "약후", "nsfw", "수위", "🔞",
@@ -112,7 +115,7 @@ def looks_like_datetime(text: str) -> bool:
     return any(re.fullmatch(pattern, text) for pattern in patterns)
 
 
-def parse_datetime_text(text: str, now: datetime) -> datetime | None:
+def parse_datetime_text(text: str, now: datetime):
     if not text:
         return None
 
@@ -313,14 +316,98 @@ def crawl_ruliweb() -> list[dict]:
                 if DETAIL_FETCH_DELAY > 0:
                     time.sleep(DETAIL_FETCH_DELAY)
 
-            log(f"🔎 {list_url} -> {page_count}건 누적")
+            log(f"🔎 {list_url} -> {page_count}건 발견")
 
         except Exception as exc:
             log(f"❌ 목록 페이지 처리 실패: {list_url} / {exc}")
 
     items.sort(key=lambda item: item["epoch"], reverse=True)
-    log(f"✅ 최종 {len(items)}건 확보")
+    log(f"✅ 신규 수집 {len(items)}건 확보")
     return items
+
+
+def fetch_existing_from_kv() -> list[dict]:
+    if not CF_API_TOKEN or not CF_ACCOUNT_ID or not CF_KV_ID:
+        log("🚨 Cloudflare 환경변수(CF_API_TOKEN / CF_ACCOUNT_ID / CF_KV_ID)가 비어 있습니다.")
+        return []
+
+    key = quote(CF_KV_KEY, safe="")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/storage/kv/namespaces/{CF_KV_ID}/values/{key}"
+    headers = {
+        "Authorization": f"Bearer {CF_API_TOKEN}",
+    }
+
+    try:
+        res = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
+
+        if res.status_code == 404:
+            log("ℹ️ 기존 KV 데이터가 없습니다. 새로 시작합니다.")
+            return []
+
+        if res.status_code != 200:
+            log(f"⚠️ 기존 KV 조회 실패 {res.status_code}: {res.text}")
+            return []
+
+        data = res.json()
+        if isinstance(data, list):
+            log(f"📥 기존 KV {len(data)}건 불러옴")
+            return data
+
+        log("⚠️ 기존 KV 데이터 형식이 리스트가 아닙니다. 무시합니다.")
+        return []
+
+    except Exception as exc:
+        log(f"❌ 기존 KV 조회 예외: {exc}")
+        return []
+
+
+def merge_items(old_items: list[dict], new_items: list[dict]) -> list[dict]:
+    merged = {}
+
+    def safe_epoch(item: dict) -> int:
+        if "epoch" in item:
+            try:
+                return int(item["epoch"])
+            except Exception:
+                pass
+
+        date_str = item.get("date", "")
+        try:
+            dt = datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+            return int(dt.timestamp())
+        except Exception:
+            return 0
+
+    for item in old_items:
+        url = (item.get("url") or "").strip()
+        if not url:
+            continue
+        item["epoch"] = safe_epoch(item)
+        merged[url] = item
+
+    for item in new_items:
+        url = (item.get("url") or "").strip()
+        if not url:
+            continue
+        item["epoch"] = safe_epoch(item)
+
+        if url not in merged:
+            merged[url] = item
+            continue
+
+        if item["epoch"] >= merged[url]["epoch"]:
+            if not item.get("thumb") and merged[url].get("thumb"):
+                item["thumb"] = merged[url]["thumb"]
+            merged[url] = item
+
+    result = list(merged.values())
+    result.sort(key=lambda x: int(x.get("epoch", 0)), reverse=True)
+
+    if MAX_STORED_ITEMS > 0:
+        result = result[:MAX_STORED_ITEMS]
+
+    log(f"🔀 병합 완료 / 기존 {len(old_items)} + 신규 {len(new_items)} -> 최종 {len(result)}")
+    return result
 
 
 def upload_to_kv(data: list[dict]) -> bool:
@@ -356,8 +443,10 @@ def upload_to_kv(data: list[dict]) -> bool:
 
 
 def main() -> int:
-    items = crawl_ruliweb()
-    ok = upload_to_kv(items)
+    new_items = crawl_ruliweb()
+    old_items = fetch_existing_from_kv()
+    merged_items = merge_items(old_items, new_items)
+    ok = upload_to_kv(merged_items)
     return 0 if ok else 1
 
 
